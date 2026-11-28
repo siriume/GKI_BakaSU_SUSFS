@@ -34,7 +34,18 @@ class ReleaseTagTests(unittest.TestCase):
         )
         matrix = prepare_matrix.build_matrix(validated, deduplicate_sublevels=True)
         self.assertEqual(
-            [item["sub_level"] for item in matrix], ["20", "21", "32", "33"]
+            [item["sub_level"] for item in matrix if item["os_patch_level"] != "lts"],
+            ["20", "21", "32"],
+        )
+        self.assertEqual(matrix[-1]["os_patch_level"], "lts")
+        self.assertEqual(matrix[-1]["sub_level"], data["lts"].rsplit(".", 1)[1])
+
+    def test_update_only_selected_kmis(self) -> None:
+        with patch.object(update_data, "update_target", return_value=False) as update:
+            update_data.main(["--target", "android12-5.10", "--target", "android13-5.15"])
+        self.assertEqual(
+            [call.args[:2] for call in update.call_args_list],
+            [("android12", "5.10"), ("android13", "5.15")],
         )
 
     def test_latest_revision_is_numeric_and_scoped_to_series(self) -> None:
@@ -139,6 +150,7 @@ class ReleaseTagTests(unittest.TestCase):
                             {"date": "2025-08", "kernel": "5.10.238", "revision": "r1"},
                             {"date": "lts", "kernel": "5.10.245", "revision": "r1"},
                         ],
+                        "pinned_dates": [],
                     }
                 ),
                 encoding="utf-8",
@@ -172,9 +184,9 @@ class ReleaseTagTests(unittest.TestCase):
                     {"date": "2025-08", "kernel": "5.10.239"},
                     {"date": "2025-09", "kernel": "5.10.239"},
                     {"date": "2025-10", "kernel": "5.10.243", "revision": "r2"},
-                    {"date": "lts", "kernel": "5.10.260"},
                 ],
             )
+            self.assertEqual(data["lts"], "5.10.260")
 
     def test_same_revision_still_repairs_stale_kernel(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -188,6 +200,7 @@ class ReleaseTagTests(unittest.TestCase):
                             {"date": "2025-07", "kernel": "5.10.111", "revision": "r4"},
                             {"date": "lts", "kernel": "5.10.260"},
                         ],
+                        "pinned_dates": [],
                     }
                 ),
                 encoding="utf-8",
@@ -216,6 +229,7 @@ class ReleaseTagTests(unittest.TestCase):
                 "android_version": "android13",
                 "kernel_version": "5.15",
                 "entries": [{"date": "2025-07", "kernel": "5.15.180"}],
+                "pinned_dates": [],
                 "lts": "5.15.200",
             }), encoding="utf-8")
             makefile_text = makefile(201, 15)
@@ -246,6 +260,7 @@ class ReleaseTagTests(unittest.TestCase):
                 "android_version": "android14",
                 "kernel_version": "5.15",
                 "entries": [{"date": "2024-05", "kernel": "5.15.148"}],
+                "pinned_dates": [],
                 "lts": "5.15.195",
             }), encoding="utf-8")
             with (

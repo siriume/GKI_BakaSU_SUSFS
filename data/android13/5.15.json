@@ -2,7 +2,7 @@
   "android_version": "android13",
   "kernel_version": "5.15",
   "pinned_dates": ["2023-11", "2025-03"],
-  "lts": "5.15.223",
+  "lts": "5.15.226",
   "entries": [
     {
       "date": "2023-11",
