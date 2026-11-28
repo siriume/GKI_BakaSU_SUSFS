@@ -127,7 +127,7 @@ jobs:
           sub_level: ${{ matrix.sub_level }}
           os_patch_level: ${{ matrix.os_patch_level }}
           revision: ${{ matrix.revision }}
-          cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+          cache_epoch: ${{ inputs.cache_epoch || vars.GKI_CACHE_EPOCH || 'v1' }}
           update_only: 'true'
           include_history: ${{ inputs.include_history && 'true' || 'false' }}
           gcc_sha: ${{ needs.prepare.outputs.gcc_sha }}
