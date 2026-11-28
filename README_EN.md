@@ -232,10 +232,10 @@ If the phone does not boot, restore the boot image you backed up and do not keep
 |---|---|---|---|
 | `cancel_susfs` | `false` | Checking it **disables** SUSFS | Leave it unchecked to keep SUSFS. Clean builds, `disable_bakasu`, and 6.18 skip SUSFS. |
 | `use_zram` | `false` | Enhanced ZRAM / LZ4KD algorithms | Enable only if you want the ZRAM enhancements. When building 6.12 via `build_target` it is forced off; 6.18 skips it. |
-| `use_bbg` | `false` | BBG anti-brick patch | Enable only if needed; not every device requires it. |
+| `use_bbg` | `true` | BBG anti-brick patch | Clear the checkbox if your device does not need it. |
 | `use_rekernel` | `false` | Experimental Re-Kernel drivers | Usually unnecessary; 6.18 skips it. |
 | `cve_2026_43499_patch` | `true` | Applies the CVE-2026-43499 fix series | Recommended to keep on; 6.18 skips it. |
-| `droidspaces` | `off` | Droidspaces container support | Leave `off` unless you use containers. For 5.10–6.6 choose `678` / `123` / `345`; different devices may need different slots. For 6.12 / 6.18 any non-`off` value enables it. |
+| `droidspaces` | `678` | Droidspaces container support | Select `off` if you do not need containers. For 5.10–6.6 choose the slot for your device from `678` / `123` / `345`. For 6.12 / 6.18 any non-`off` value enables it. |
 | `droidspaces_ntsync` | `false` | Adds NTSync to Droidspaces | Requires Droidspaces to be enabled. Supported: Android 12/5.10, 13/5.15, 14/6.1, 15/6.6, 16/6.12. Android 14/5.15 fails; Android 13/5.10 and 17/6.18 skip it. |
 | `build_bypass` | `false` | Builds an extra Image with relaxed kernel module version checks | Significantly increases build time. It is for diagnosing module compatibility, **not for hiding root**. |
 | `use_nomount` | `false` | NoMount mount support | Also requires the separate [NoMount module](https://github.com/maxsteeel/nomount). Clean builds skip it. |

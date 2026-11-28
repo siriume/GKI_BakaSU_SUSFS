@@ -1128,6 +1128,11 @@ jobs:
           wget -q "https://raw.githubusercontent.com/Goldzxcbug/Droidspaces_Kernel_patch/refs/heads/main/NTsync/${NTSYNC_PATCH}.patch"
 
           patch -p1 < "ntsync_base.patch"
+          # 旧版 Android 12 / 5.10 可能缺少兼容补丁预期的 lockdep 断言。
+          if [[ "$NTSYNC_PATCH" == "ntsync_compat_android12-5.10" ]] &&
+             ! grep -Eq '^[[:blank:]]*#[[:blank:]]*define[[:blank:]]+lockdep_assert_none_held_once\(' include/linux/lockdep.h; then
+            patch --batch --forward --fuzz=0 -p1 < "$GITHUB_WORKSPACE/.github/patches/ntsync-lockdep-android12-5.10.patch"
+          fi
           patch -p1 < "${NTSYNC_PATCH}.patch"
 
           cd ..

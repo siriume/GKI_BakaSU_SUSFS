@@ -232,10 +232,10 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 |---|---|---|---|
 | `cancel_susfs` | `false` | 勾选表示**关闭** SUSFS | 不勾才有 SUSFS；clean build、`disable_bakasu` 和 6.18 会跳过 |
 | `use_zram` | `false` | 增强 ZRAM / LZ4KD 算法 | 想要 ZRAM 增强才开；6.12 通过 `build_target` 构建时会强制关闭；6.18 自动跳过 |
-| `use_bbg` | `false` | BBG 防格机补丁 | 按需开；不是所有设备都需要 |
+| `use_bbg` | `true` | BBG 防格机补丁 | 可按设备需要取消勾选 |
 | `use_rekernel` | `false` | 实验性 Re-Kernel 驱动 | 一般不用；6.18 自动跳过 |
 | `cve_2026_43499_patch` | `true` | 应用 CVE-2026-43499 修复链 | 建议保持开启；6.18 自动跳过 |
-| `droidspaces` | `off` | Droidspaces 容器支持 | 不玩容器保持 `off`。5.10–6.6 选 `678` / `123` / `345`，不同设备可能要换槽位试；6.12 / 6.18 任一非 `off` 值都表示开启 |
+| `droidspaces` | `678` | Droidspaces 容器支持 | 不用容器可选 `off`。5.10–6.6 可按设备选择 `678` / `123` / `345`，6.12 / 6.18 任一非 `off` 值都表示开启 |
 | `droidspaces_ntsync` | `false` | 给 Droidspaces 加 NTSync | 必须先开 Droidspaces。支持 Android 12/5.10、13/5.15、14/6.1、15/6.6、16/6.12；Android 14/5.15 会失败；Android 13/5.10 和 17/6.18 会跳过 |
 | `build_bypass` | `false` | 额外编一个放宽内核模块版本校验的 Image | 会明显增加构建时间；用于诊断模块兼容性，**不是隐藏 root** |
 | `use_nomount` | `false` | NoMount 挂载支持 | 还需要单独安装配套的 [NoMount 模块](https://github.com/maxsteeel/nomount)；clean build 跳过 |

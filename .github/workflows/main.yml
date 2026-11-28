@@ -62,7 +62,7 @@ on:
           - "678"
           - "123"
           - "345"
-        default: "off"
+        default: "678"
       droidspaces_ntsync:
         description: "Enable NTSync support for Droidspaces containers (requires Droidspaces to be enabled)"
         type: boolean
@@ -93,7 +93,7 @@ on:
       use_bbg:
         description: "Enable the BBG anti-brick patch"
         type: boolean
-        default: false
+        default: true
       use_rekernel:
         description: "Enable Re-Kernel drivers"
         type: boolean
