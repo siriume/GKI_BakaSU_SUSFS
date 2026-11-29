@@ -1,0 +1,15 @@
+diff --git a/include/linux/lockdep.h b/include/linux/lockdep.h
+--- a/include/linux/lockdep.h
++++ b/include/linux/lockdep.h
+@@ -324 +324,5 @@
++#define lockdep_assert_none_held_once()	do {				\
++		WARN_ON_ONCE(debug_locks && current->lockdep_depth);	\
++	} while (0)
++
+ #define lockdep_recursing(tsk)	((tsk)->lockdep_recursion)
+@@ -396,3 +400,4 @@
+ #define lockdep_assert_held_once(l)		do { (void)(l); } while (0)
+-
++#define lockdep_assert_none_held_once()	do { } while (0)
++
+ #define lockdep_recursing(tsk)			(0)
