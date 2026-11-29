@@ -1,0 +1,103 @@
+name: Build Latest Kernels
+
+# 定时运行不查询上游，直接使用仓库 data/ 中保存的最新版本，保证源码归档和 ccache 快照继续命中；
+# 手动运行默认检测上游最新内核分支和 tag（也可勾选 use_repo_versions 改用仓库内保存的版本）。
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  schedule:
+    - cron: '0 21 * * 2'  # 每周三北京时间 05:00
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: "Choose a build target: one KMI or all"
+        type: choice
+        options:
+          - all
+          - android12-5.10
+          - android13-5.10
+          - android13-5.15
+          - android14-5.15
+          - android14-6.1
+          - android15-6.6
+          - android16-6.12
+          - android17-6.18
+        default: all
+      use_repo_versions:
+        description: "手动触发时也使用仓库 data/ 保存的当前版本（默认检测上游最新分支和 tag）"
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: build-latest-kernels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 配置 Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: 检测最新内核分支和 tag
+        id: detect
+        env:
+          BUILD_TARGET: ${{ inputs.build_target || 'all' }}
+          USE_REPO_VERSIONS: ${{ github.event_name != 'workflow_dispatch' || inputs.use_repo_versions }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$USE_REPO_VERSIONS" == "true" ]]; then
+            echo "使用仓库 data/ 中保存的最新内核版本。"
+            args+=(--source repo)
+          else
+            echo "检测上游最新的内核分支和 tag。"
+            args+=(--source latest)
+          fi
+          if [[ "$BUILD_TARGET" != "all" ]]; then
+            args+=(--target "$BUILD_TARGET")
+          fi
+          matrix=$(python scripts/detect_latest_kernels.py "${args[@]}")
+          echo "$matrix" | python -m json.tool
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  dispatch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: 触发构建 ${{ matrix.version }}-${{ matrix.android_version }}-${{ matrix.os_patch_level }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ matrix.version }}
+          ANDROID_VERSION: ${{ matrix.android_version }}
+          KERNEL_VERSION: ${{ matrix.kernel_version }}
+        run: |
+          set -euo pipefail
+          android_choice="auto"
+          if [[ "$KERNEL_VERSION" == "5.10" || "$KERNEL_VERSION" == "5.15" ]]; then
+            android_choice="$ANDROID_VERSION"
+          fi
+          gh workflow run main.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF_NAME" \
+            -f build_kernel_version=true \
+            -f kernel_version_filter="$VERSION" \
+            -f kernel_android_version="$android_choice" \
+            -f release_type=Release
+          echo "已触发 Build GKI Kernels: $VERSION ($ANDROID_VERSION-$KERNEL_VERSION, KMI=$android_choice)"

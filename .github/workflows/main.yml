@@ -13,9 +13,10 @@ name: Build GKI Kernels
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-# 并发控制：同一分支只运行一个实例，新运行会取消旧的
+# 并发控制：同一分支、同一版本筛选只运行一个实例，新运行会取消旧的；
+# 不同版本筛选（包括自动触发的多个版本）可以并行。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.build_kernel_version && format('{0}-{1}', inputs.kernel_version_filter, inputs.kernel_android_version) || inputs.build_target }}
   cancel-in-progress: true
 
 permissions:
@@ -33,7 +34,7 @@ on:
           - Actions
           - Pre-Release
           - Release
-        default: Actions
+        default: Release
 
       # ==================== KernelSU 配置 ====================
       # KernelSU 变体固定为 BakaSU
@@ -62,7 +63,7 @@ on:
           - "678"
           - "123"
           - "345"
-        default: "off"
+        default: "678"
       droidspaces_ntsync:
         description: "Enable NTSync support for Droidspaces containers (requires Droidspaces to be enabled)"
         type: boolean
@@ -93,7 +94,7 @@ on:
       use_bbg:
         description: "Enable the BBG anti-brick patch"
         type: boolean
-        default: false
+        default: true
       use_rekernel:
         description: "Enable Re-Kernel drivers"
         type: boolean
@@ -200,6 +201,7 @@ jobs:
     outputs:
       data_file: ${{ steps.select.outputs.data_file }}
       deduplicate_sublevels: ${{ steps.select.outputs.deduplicate_sublevels }}
+      kmi: ${{ steps.select.outputs.kmi }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v6
@@ -214,6 +216,9 @@ jobs:
           output="$RUNNER_TEMP/select-target.out"
           python scripts/select_target.py "$KERNEL_FILTER" "$ANDROID_CHOICE" | tee "$output"
           grep -E '^(data_file|deduplicate_sublevels)=' "$output" >> "$GITHUB_OUTPUT"
+          data_file=$(sed -n 's/^data_file=//p' "$output")
+          echo "kmi=$(printf '%s' "$data_file" | sed -E 's|^data/([^/]+)/([^/]+)\.json$|\1-\2|')" >> "$GITHUB_OUTPUT"
+
 
   prepare-selected-matrix:
     needs: select-kernel-version
@@ -233,6 +238,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       clean_build: ${{ inputs.clean_build }}
       disable_bakasu: ${{ inputs.disable_bakasu }}
       android_version: ${{ matrix.android_version }}
@@ -263,6 +269,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android12/5.10.json
       deduplicate_sublevels: false
       clean_build: ${{ inputs.clean_build }}
@@ -289,6 +296,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android13/5.10.json
       deduplicate_sublevels: false
       clean_build: ${{ inputs.clean_build }}
@@ -315,6 +323,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android13/5.15.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -341,6 +350,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android14/5.15.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -367,6 +377,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android14/6.1.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -393,6 +404,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android15/6.6.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -419,6 +431,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android16/6.12.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -445,6 +458,7 @@ jobs:
     uses: ./.github/workflows/build-kmi.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ vars.GKI_CACHE_EPOCH || 'v1' }}
       data_file: data/android17/6.18.json
       deduplicate_sublevels: true
       clean_build: ${{ inputs.clean_build }}
@@ -509,15 +523,18 @@ jobs:
 
   # ==================== 创建发布 ====================
   # 当 release_type 不是 Actions 时，创建 GitHub Release
-  # 仅限原仓库运行，fork 仓库跳过此步骤
+  # 正式发布只允许在项目仓库运行。
   release:
-    if: ${{ always() && !cancelled() && needs.resolve-ksu-ref.result == 'success' && !inputs.build_kernel_version && inputs.release_type != 'Actions' && github.repository == 'zhuzhuzihan/GKI_BakaSU_SUSFS' }}
+    # resolve-ksu-ref 在 clean_build / disable_bakasu 时会 skipped，此时仍要发布成功构建的产物。
+    if: ${{ always() && !cancelled() && (needs.resolve-ksu-ref.result == 'success' || needs.resolve-ksu-ref.result == 'skipped') && inputs.release_type != 'Actions' && (github.repository == 'siriume/GKI_BakaSU_SUSFS' || github.repository == 'siriume/GKI_ReSukiSU_SUSFS') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: write
     needs:
       - resolve-ksu-ref
+      - select-kernel-version
+      - build-selected-kernels
       - build-a12-5-10
       - build-a13-5-10
       - build-a13-5-15
@@ -532,15 +549,68 @@ jobs:
       REPO_OWNER: ${{ github.repository_owner }}
       REPO_NAME: ${{ github.event.repository.name }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_KMI: ${{ inputs.build_kernel_version && needs.select-kernel-version.outputs.kmi || inputs.build_target }}
+      KERNEL_FILTER: ${{ inputs.build_kernel_version && inputs.kernel_version_filter || '' }}
       BUILD_MODE: ${{ inputs.clean_build && 'Clean' || inputs.disable_bakasu && 'NoKSU' || 'BakaSU' }}
-      NOTIFY_SUSFS_STATUS: ${{ inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && inputs.build_target == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && inputs.build_target == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && 'true' || 'false' }}
-      NOTIFY_ZRAM_STATUS: ${{ inputs.clean_build != true && inputs.use_zram && inputs.build_target == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.use_zram && inputs.build_target == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.use_zram && 'true' || 'false' }}
-      NOTIFY_REKERNEL_STATUS: ${{ inputs.clean_build != true && inputs.use_rekernel && inputs.build_target == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.use_rekernel && inputs.build_target == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.use_rekernel && 'true' || 'false' }}
+      NOTIFY_SUSFS_STATUS: ${{ inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.disable_bakasu != true && inputs.cancel_susfs != true && 'true' || 'false' }}
+      NOTIFY_ZRAM_STATUS: ${{ inputs.clean_build != true && inputs.use_zram && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.use_zram && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.use_zram && 'true' || 'false' }}
+      NOTIFY_REKERNEL_STATUS: ${{ inputs.clean_build != true && inputs.use_rekernel && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'android17-6.18' && 'auto-skipped (Android 17/6.18)' || inputs.clean_build != true && inputs.use_rekernel && (needs.select-kernel-version.outputs.kmi || inputs.build_target) == 'all' && 'enabled (Android 17/6.18 auto-skipped)' || inputs.clean_build != true && inputs.use_rekernel && 'true' || 'false' }}
 
     steps:
+      - name: 下载内核构建产物
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/kernel-artifacts
+          pattern: '*_kernel-*'
+
+      - name: 筛选可发布的内核产物
+        id: release-artifacts
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          root="$RUNNER_TEMP/kernel-artifacts"
+          assets="$RUNNER_TEMP/release-assets.txt"
+          : > "$assets"
+          config_pattern='^(android[0-9]+-[0-9]+\.[0-9]+\.[0-9]+-(lts|[0-9]{4}-[0-9]{2})(-r[0-9]+)?)-.+-AnyKernel3\.zip$'
+
+          # download-artifact v8 extracts a sole match directly into the target directory.
+          for zip in "$root"/*-AnyKernel3.zip; do
+            if [[ -s "$zip" && "${zip##*/}" =~ $config_pattern ]]; then
+              dir="$root/build_kernel-${BASH_REMATCH[1]}"
+              mkdir -p "$dir"
+              mv -- "$zip" "$root"/*.img "$dir"/
+              break
+            fi
+          done
+
+          count=0
+          for dir in "$root"/*_kernel-*/; do
+            [[ "$dir" == *-Rejects/ ]] && continue
+            for zip in "$dir"*-AnyKernel3.zip; do
+              if [[ -f "$zip" && -s "$zip" ]]; then
+                count=$((count + 1))
+                printf '%s\n' "$zip" >> "$assets"
+                for image in "$dir"*.img; do
+                  if [[ -f "$image" && -s "$image" ]]; then
+                    printf '%s\n' "$image" >> "$assets"
+                  fi
+                done
+                break
+              fi
+            done
+          done
+
+          if (( count == 0 )); then
+            echo '没有成功构建的 AnyKernel3 包，跳过 Release。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "可发布的内核构建数量: $count" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # ==================== 设置显示名称 ====================
       # 预计算各种显示名称，简化后续引用
       - name: 设置显示名称
+        if: steps.release-artifacts.outputs.publish == 'true'
         run: |
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             KSU_NAME="Clean"
@@ -561,10 +631,10 @@ jobs:
             LZ4_STATUS="${{ inputs.use_zram && '开启' || '未开启' }}"
             LZ4_SUFFIX="${{ inputs.use_zram && '、LZ4KD' || '' }}"
             if [ "${{ inputs.use_zram }}" = "true" ]; then
-              if [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
+              if [ "$RELEASE_KMI" = "android17-6.18" ]; then
                 LZ4_STATUS="Android17/6.18 自动跳过"
                 LZ4_SUFFIX=""
-              elif [ "${{ inputs.build_target }}" = "all" ]; then
+              elif [ "$RELEASE_KMI" = "all" ]; then
                 LZ4_STATUS="已启用（Android17/6.18 自动跳过）"
               fi
             fi
@@ -581,7 +651,7 @@ jobs:
               fi
               echo "HOOK_TYPE=" >> "$GITHUB_ENV"
               echo "MOUNT_TYPE=" >> "$GITHUB_ENV"
-            elif [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
+            elif [ "$RELEASE_KMI" = "android17-6.18" ]; then
               RELEASE_NAME="GKI内核: ${KSU_NAME}"
               echo "SUSFS_SUFFIX=" >> "$GITHUB_ENV"
               echo "SUSFS_STATUS=Android17/6.18 自动跳过（上游分支暂缺）" >> "$GITHUB_ENV"
@@ -590,7 +660,7 @@ jobs:
             else
               RELEASE_NAME="GKI内核: ${KSU_NAME} & SUSFS"
               echo "SUSFS_SUFFIX= + **SUSFS**" >> "$GITHUB_ENV"
-              if [ "${{ inputs.build_target }}" = "all" ]; then
+              if [ "$RELEASE_KMI" = "all" ]; then
                 echo "SUSFS_STATUS=已集成（Android17/6.18 自动跳过）" >> "$GITHUB_ENV"
               else
                 echo "SUSFS_STATUS=已集成 / Included" >> "$GITHUB_ENV"
@@ -599,7 +669,7 @@ jobs:
               echo "MOUNT_TYPE=-> Magic Mount 支持" >> "$GITHUB_ENV"
             fi
 
-            if [ "${{ inputs.build_target }}" = "all" ] || [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
+            if [ "$RELEASE_KMI" = "all" ] || [ "$RELEASE_KMI" = "android17-6.18" ]; then
               echo "COMPATIBILITY_NOTE=Android 17 / 6.18 自动跳过 SUSFS、ZRAM/LZ4KD、NTSync、Re-Kernel、一加 8E 专用补丁。" >> "$GITHUB_ENV"
             fi
 
@@ -613,33 +683,14 @@ jobs:
           echo "KSU_NAME=$KSU_NAME" >> "$GITHUB_ENV"
           echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
 
-      - name: 验证构建状态
-        run: |
-          failed=0
-          check_build() {
-            local selected="$1" job_name="$2" result="$3"
-            if [[ "$selected" == "true" && "$result" != "success" ]]; then
-              echo "选中的构建任务 $job_name 失败 (结果: $result)"
-              failed=1
-            fi
-          }
-          check_build "${{ inputs.build_target == 'android12-5.10' || inputs.build_target == 'all' }}" "build-a12-5-10" "${{ needs.build-a12-5-10.result }}"
-          check_build "${{ inputs.build_target == 'android13-5.10' || inputs.build_target == 'all' }}" "build-a13-5-10" "${{ needs.build-a13-5-10.result }}"
-          check_build "${{ inputs.build_target == 'android13-5.15' || inputs.build_target == 'all' }}" "build-a13-5-15" "${{ needs.build-a13-5-15.result }}"
-          check_build "${{ inputs.build_target == 'android14-5.15' || inputs.build_target == 'all' }}" "build-a14-5-15" "${{ needs.build-a14-5-15.result }}"
-          check_build "${{ inputs.build_target == 'android14-6.1' || inputs.build_target == 'all' }}" "build-a14-6-1" "${{ needs.build-a14-6-1.result }}"
-          check_build "${{ inputs.build_target == 'android15-6.6' || inputs.build_target == 'all' }}" "build-a15-6-6" "${{ needs.build-a15-6-6.result }}"
-          check_build "${{ inputs.build_target == 'android16-6.12' || inputs.build_target == 'all' }}" "build-a16-6-12" "${{ needs.build-a16-6-12.result }}"
-          check_build "${{ inputs.build_target == 'android17-6.18' || inputs.build_target == 'all' }}" "build-a17-6-18" "${{ needs.build-a17-6-18.result }}"
-          [[ "$failed" -ne 0 ]] && exit 1 || true
-
       - name: 检出代码
+        if: steps.release-artifacts.outputs.publish == 'true'
         uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
 
       - name: 获取 KernelSU 提交信息
-        if: inputs.clean_build != true && inputs.disable_bakasu != true
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build != true && inputs.disable_bakasu != true
         run: |
           KSU_REF="${{ needs.resolve-ksu-ref.outputs.sha }}"
           KSU_URL="https://github.com/Baka-SU/BakaSU/commit/$KSU_REF"
@@ -647,8 +698,18 @@ jobs:
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
           echo "KSU_URL=$KSU_URL" >> "$GITHUB_ENV"
 
+      - name: 检出本次构建使用的 BakaSU 提交
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build != true && inputs.disable_bakasu != true
+        uses: actions/checkout@v6
+        with:
+          repository: Baka-SU/BakaSU
+          ref: ${{ needs.resolve-ksu-ref.outputs.sha }}
+          fetch-depth: 0
+          path: .release-bakasu
+          persist-credentials: false
+
       - name: 获取 SUSFS 提交信息
-        if: inputs.clean_build != true && inputs.disable_bakasu != true
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build != true && inputs.disable_bakasu != true
         run: |
           GITLAB_OWNER="simonpunk"
           GITLAB_REPO="susfs4ksu"
@@ -672,7 +733,7 @@ jobs:
           done
 
       - name: 生成清洁构建发布说明
-        if: inputs.clean_build
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build
         run: |
           cat > release_body.md << 'EOF'
           ## 清洁 GKI 构建 / Clean GKI Build
@@ -695,7 +756,7 @@ jobs:
           EOF
 
       - name: 生成无 BakaSU 发布说明
-        if: ${{ inputs.clean_build != true && inputs.disable_bakasu }}
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build != true && inputs.disable_bakasu
         run: |
           cat > release_body.md << 'EOF'
           ## GKI 内核：无 BakaSU / GKI Kernel without BakaSU
@@ -722,7 +783,7 @@ jobs:
           EOF
 
       - name: 生成常规发布说明
-        if: inputs.clean_build != true && inputs.disable_bakasu != true
+        if: steps.release-artifacts.outputs.publish == 'true' && inputs.clean_build != true && inputs.disable_bakasu != true
         run: |
           cat > release_body.md << EOF
           ## 📦 本次发布内容 / Release Contents
@@ -822,87 +883,109 @@ jobs:
           EOF
 
       - name: 生成版本标签
+        if: steps.release-artifacts.outputs.publish == 'true'
         run: |
-          if [ "${{ inputs.clean_build }}" = "true" ]; then
-            SUS_VERSION="clean"
-          elif [ "${{ inputs.disable_bakasu }}" = "true" ]; then
-            SUS_VERSION="no-bakasu"
-          elif [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
-            SUS_VERSION="no-susfs"
-          else
-            SUSFS_INFO_URL="https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android14-6.1/ksu_module_susfs/module.prop?ref_type=heads"
-            SUS_VERSION=$(curl --fail --silent --show-error "$SUSFS_INFO_URL" | awk -F '=' '$1 == "version" { print $2; exit }' || true)
-          fi
-          if [ -z "$SUS_VERSION" ]; then
-            echo "警告: 未获取到 SUSFS 版本，使用默认版本号"
-            SUS_VERSION="1.0.0"
+          set -euo pipefail
+          RELEASE_SCOPE="$RELEASE_KMI"
+          if [[ "$RELEASE_KMI" == all ]]; then
+            RELEASE_SCOPE=gki-all
+          elif [[ "$KERNEL_FILTER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            RELEASE_SCOPE="${RELEASE_KMI%-*}-$KERNEL_FILTER"
           fi
 
+          TAG_PREFIX="$BUILD_MODE"
+          RELEASE_TITLE="$RELEASE_NAME"
+          if [[ -n "${KSU_REF:-}" ]]; then
+            BAKASU_VERSION=$(git -C .release-bakasu describe --tags --abbrev=0 2>/dev/null || true)
+            BAKASU_CODE=$(python3 scripts/bakasu_version.py .release-bakasu)
+            TAG_PREFIX="BakaSU-$BAKASU_CODE"
+            RELEASE_TITLE="${RELEASE_NAME/BakaSU/BakaSU ${BAKASU_VERSION:+$BAKASU_VERSION }($BAKASU_CODE)}"
+            echo "BAKASU_CODE=$BAKASU_CODE" >> "$GITHUB_ENV"
+          fi
+
+          BASE_TAG="$TAG_PREFIX-$RELEASE_SCOPE"
           MAX_REV=0
-          EXISTING_TAGS=$(
-            {
-              gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/tags?per_page=100" --jq '.[].name'
-              gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/releases?per_page=100" --jq '.[].tag_name'
-            } | sort -u
-          )
+          GIT_TAGS=$(gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/tags?per_page=100" --jq '.[].name')
+          RELEASE_TAGS=$(gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/releases?per_page=100" --jq '.[].tag_name')
           while IFS= read -r TAG; do
             case "$TAG" in
-              "$SUS_VERSION"-r*)
-                REVISION="${TAG#"$SUS_VERSION-r"}"
-                if [[ "$REVISION" =~ ^[0-9]+$ ]] && (( REVISION > MAX_REV )); then
-                  MAX_REV=$REVISION
+              "$BASE_TAG") (( MAX_REV > 0 )) || MAX_REV=1 ;;
+              "$BASE_TAG"-r*)
+                REVISION="${TAG#"$BASE_TAG-r"}"
+                if [[ "$REVISION" =~ ^[0-9]+$ ]] && (( 10#$REVISION > MAX_REV )); then
+                  MAX_REV=$((10#$REVISION))
                 fi
                 ;;
             esac
-          done <<< "$EXISTING_TAGS"
+          done <<< "$GIT_TAGS"$'\n'"$RELEASE_TAGS"
 
-          NEW_TAG="${SUS_VERSION}-r$((MAX_REV + 1))"
-          echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
+          NEW_TAG="$BASE_TAG"
+          if (( MAX_REV > 0 )); then
+            NEW_TAG="$BASE_TAG-r$((MAX_REV + 1))"
+          fi
+          git check-ref-format "refs/tags/$NEW_TAG"
+          echo "NEW_TAG=$NEW_TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$RELEASE_SCOPE · $RELEASE_TITLE" >> "$GITHUB_ENV"
 
           echo "生成标签: $NEW_TAG"
 
-      - name: 下载构建产物
-        uses: actions/download-artifact@v8
-        with:
-          path: ./downloaded-artifacts
-
-      - name: 验证发布产物
-        run: |
-          KERNEL_COUNT=$(find ./downloaded-artifacts -type f -path './downloaded-artifacts/*_kernel-*/*' -name '*AnyKernel3.zip' | wc -l)
-          if [ "$KERNEL_COUNT" -eq 0 ]; then
-            echo "::error::未找到可发布的内核 AnyKernel3 包。"
-            exit 1
-          fi
-          echo "内核包数量: $KERNEL_COUNT"
-
       - name: 创建 GitHub Release
+        if: steps.release-artifacts.outputs.publish == 'true'
+        env:
+          PARTIAL_BUILD: ${{ contains(needs.*.result, 'failure') }}
         run: |
+          if [[ "$PARTIAL_BUILD" == true ]]; then
+            printf '\n> 部分内核构建失败，本次发布包含已成功构建的内核。\n' >> release_body.md
+          fi
           PRERELEASE_FLAG=""
           if [ "${{ inputs.release_type }}" == "Pre-Release" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
 
+          # 用分支名而不是某个可能被 force-push 移出分支的提交 SHA，
+          # 否则运行期间 main 被改写后，GITHUB_TOKEN 创建 Release/标签会返回 403。
           gh release create "$NEW_TAG" \
-            --title "${{ env.RELEASE_NAME }}" \
+            --title "$RELEASE_TITLE" \
             --notes-file release_body.md \
-            --target "$GITHUB_SHA" \
+            --target "$GITHUB_REF_NAME" \
             --draft \
             $PRERELEASE_FLAG
 
       - name: 上传内核产物
+        if: steps.release-artifacts.outputs.publish == 'true'
         run: |
-          for file in ./downloaded-artifacts/*_kernel-*/*; do
-            [ -d "$file" ] && continue
-            [[ "$file" == *-Rejects/* ]] && continue
+          set -euo pipefail
+          while IFS= read -r file; do
+            if [[ -n "${BAKASU_CODE:-}" ]]; then
+              name="${file##*/}"
+              case "$name" in
+                *-AnyKernel3.zip)
+                  name="${name%-AnyKernel3.zip}-$BAKASU_CODE-AnyKernel3.zip"
+                  ;;
+                *-boot*.img)
+                  artifact="${file%/*}"
+                  if [[ "$name" =~ (-boot(-gz|-lz4)?\.img)$ ]]; then
+                    name="${artifact##*_kernel-}-BakaSU-$BAKASU_CODE${BASH_REMATCH[1]}"
+                  fi
+                  ;;
+              esac
+              renamed="${file%/*}/$name"
+              if [[ "$renamed" != "$file" ]]; then
+                mv -- "$file" "$renamed"
+                file="$renamed"
+              fi
+            fi
             echo "上传 $file..."
             gh release upload "$NEW_TAG" "$file"
-          done
+          done < "$RUNNER_TEMP/release-assets.txt"
 
       - name: 将发布由draft转换为publish状态
+        if: steps.release-artifacts.outputs.publish == 'true'
         run: |
           gh release edit --draft=false "$NEW_TAG"
 
       - name: 构建摘要
+        if: steps.release-artifacts.outputs.publish == 'true'
         run: |
           echo "## 发布已创建" >> $GITHUB_STEP_SUMMARY
           echo "- **标签**: $NEW_TAG" >> $GITHUB_STEP_SUMMARY
@@ -910,11 +993,15 @@ jobs:
           echo "- **链接**: https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$NEW_TAG" >> $GITHUB_STEP_SUMMARY
 
       - name: 发送 Telegram 频道通知
+        if: steps.release-artifacts.outputs.publish == 'true'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$BOT_TOKEN" || -z "$CHAT_ID" ]]; then
+            exit 0
+          fi
 
           INPUT_COMMIT="${KSU_REF:-}"
           INPUT_COMMIT="${INPUT_COMMIT:0:7}"
@@ -935,13 +1022,13 @@ jobs:
           BBG = ${{ inputs.clean_build != true && inputs.use_bbg && 'true' || 'false' }}
           LZ4KD = $NOTIFY_ZRAM_STATUS
           Re-Kernel = $NOTIFY_REKERNEL_STATUS
-          Droidspaces = ${{ inputs.clean_build && 'off' || inputs.droidspaces }}${{ inputs.clean_build != true && inputs.build_target != 'android17-6.18' && inputs.droidspaces_ntsync && ' + NTSync' || '' }}
+          Droidspaces = ${{ inputs.clean_build && 'off' || inputs.droidspaces }}${{ inputs.clean_build != true && env.RELEASE_KMI != 'android17-6.18' && inputs.droidspaces_ntsync && ' + NTSync' || '' }}
           KPatch-Next Support = ${{ inputs.clean_build != true && inputs.disable_bakasu != true && 'true' || 'false' }}</pre>
           Change Log: 
           <pre>${INPUT_CHANGE_LOG}
           </pre>
           
-          Download: <a href="https://github.com/zhuzhuzihan/GKI_BakaSU_SUSFS/releases/tag/${NEW_TAG}">Click Here</a>
+          Download: <a href="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${NEW_TAG}">Click Here</a>
 
           Workflow commit: <code>${WORKFLOW_COMMIT}</code>
           EOF
@@ -953,12 +1040,16 @@ jobs:
             --data-urlencode text="${TEXT}"
             
       - name: 发送 Telegram 社区群组通知
+        if: steps.release-artifacts.outputs.publish == 'true'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID_2: ${{ secrets.CHAT_ID_2 }}
           message_thread_id: ${{secrets.MESSAGE_THREAD_ID}}
         run: |
           set -euo pipefail
+          if [[ -z "$BOT_TOKEN" || -z "$CHAT_ID_2" ]]; then
+            exit 0
+          fi
 
           INPUT_COMMIT="${KSU_REF:-}"
           INPUT_COMMIT="${INPUT_COMMIT:0:7}"
@@ -979,13 +1070,13 @@ jobs:
           BBG = ${{ inputs.clean_build != true && inputs.use_bbg && 'true' || 'false' }}
           LZ4KD = $NOTIFY_ZRAM_STATUS
           Re-Kernel = $NOTIFY_REKERNEL_STATUS
-          Droidspaces = ${{ inputs.clean_build && 'off' || inputs.droidspaces }}${{ inputs.clean_build != true && inputs.build_target != 'android17-6.18' && inputs.droidspaces_ntsync && ' + NTSync' || '' }}
+          Droidspaces = ${{ inputs.clean_build && 'off' || inputs.droidspaces }}${{ inputs.clean_build != true && env.RELEASE_KMI != 'android17-6.18' && inputs.droidspaces_ntsync && ' + NTSync' || '' }}
           KPatch-Next Support = ${{ inputs.clean_build != true && inputs.disable_bakasu != true && 'true' || 'false' }}</pre>
           Change Log: 
           <pre>${INPUT_CHANGE_LOG}
           </pre>
           
-          Download: <a href="https://github.com/zhuzhuzihan/GKI_BakaSU_SUSFS/releases/tag/${NEW_TAG}">Click Here</a>
+          Download: <a href="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${NEW_TAG}">Click Here</a>
 
           Workflow commit: <code>${WORKFLOW_COMMIT}</code>
           EOF
