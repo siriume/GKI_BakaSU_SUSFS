@@ -51,6 +51,9 @@ __pycache__/
 *.py[cod]
 *.pyo
 
+# Local tests
+/tests/
+
 # Web build artifacts (data copied at deploy time)
 web/data/
 

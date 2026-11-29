@@ -13,6 +13,11 @@ permissions:
 on:
   workflow_call:
     inputs:
+      cache_epoch:
+        description: "Source archive and build cache version"
+        required: false
+        type: string
+        default: "v1"
       data_file:
         description: "GKI version data file, e.g. data/android15/6.6.json"
         required: true
@@ -104,6 +109,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
+      cache_epoch: ${{ inputs.cache_epoch }}
       clean_build: ${{ inputs.clean_build }}
       disable_bakasu: ${{ inputs.disable_bakasu }}
       android_version: ${{ matrix.android_version }}

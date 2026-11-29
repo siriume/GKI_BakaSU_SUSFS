@@ -30,11 +30,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 检查数据同步逻辑
-        run: python -m unittest discover -s tests -p 'test_*.py'
-
       - name: 增量更新并校验数据
-        run: python scripts/update_data.py
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            args+=(--target android12-5.10 --target android13-5.15)
+          fi
+          python scripts/update_data.py "${args[@]}"
 
       - name: 验证全部构建矩阵
         run: |

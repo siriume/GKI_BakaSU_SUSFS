@@ -213,7 +213,7 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 | `build_kernel_version` | `false` | 勾选后按完整内核版本筛选，只编一个版本；此时 `build_target` 失效。 |
 | `kernel_version_filter` | 空 | 填完整版本，如 `6.6.92`；或 `6.6.X` 编该系列（`X` 大小写都行）。只填纯版本号，不要带 `v`、`-android15` 或后缀。不能留空。 |
 | `kernel_android_version` | `auto` | 6.x 用 `auto`；5.10 必须选 `android12` / `android13`；5.15 必须选 `android13` / `android14`。 |
-| `release_type` | `Actions` | fork 里保持 `Actions`。`Pre-Release` / `Release` 只在发布仓库且未启用版本筛选时创建，fork 不会创建 Release。 |
+| `release_type` | `Release` | 发布仓库的主构建默认发布正式 Release，选 `Actions` 仅上传 Artifacts。集成 BakaSU 时，标签为 `BakaSU-<数字版本号>-<构建范围>`。范围示例有 `gki-all`、`android12-5.10` 和 `android12-5.10.198`。Release 附件也带数字版本号。 |
 | `change_log` | 空 | 只在创建发布时用于通知文本，不影响构建。 |
 
 ### 通用参数（各工作流都有）
@@ -232,10 +232,10 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 |---|---|---|---|
 | `cancel_susfs` | `false` | 勾选表示**关闭** SUSFS | 不勾才有 SUSFS；clean build、`disable_bakasu` 和 6.18 会跳过 |
 | `use_zram` | `false` | 增强 ZRAM / LZ4KD 算法 | 想要 ZRAM 增强才开；6.12 通过 `build_target` 构建时会强制关闭；6.18 自动跳过 |
-| `use_bbg` | `false` | BBG 防格机补丁 | 按需开；不是所有设备都需要 |
+| `use_bbg` | `true` | BBG 防格机补丁 | 可按设备需要取消勾选 |
 | `use_rekernel` | `false` | 实验性 Re-Kernel 驱动 | 一般不用；6.18 自动跳过 |
 | `cve_2026_43499_patch` | `true` | 应用 CVE-2026-43499 修复链 | 建议保持开启；6.18 自动跳过 |
-| `droidspaces` | `off` | Droidspaces 容器支持 | 不玩容器保持 `off`。5.10–6.6 选 `678` / `123` / `345`，不同设备可能要换槽位试；6.12 / 6.18 任一非 `off` 值都表示开启 |
+| `droidspaces` | `678` | Droidspaces 容器支持 | 不用容器可选 `off`。5.10–6.6 可按设备选择 `678` / `123` / `345`，6.12 / 6.18 任一非 `off` 值都表示开启 |
 | `droidspaces_ntsync` | `false` | 给 Droidspaces 加 NTSync | 必须先开 Droidspaces。支持 Android 12/5.10、13/5.15、14/6.1、15/6.6、16/6.12；Android 14/5.15 会失败；Android 13/5.10 和 17/6.18 会跳过 |
 | `build_bypass` | `false` | 额外编一个放宽内核模块版本校验的 Image | 会明显增加构建时间；用于诊断模块兼容性，**不是隐藏 root** |
 | `use_nomount` | `false` | NoMount 挂载支持 | 还需要单独安装配套的 [NoMount 模块](https://github.com/maxsteeel/nomount)；clean build 跳过 |
@@ -259,7 +259,7 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 
 - 整个 KMI 的矩阵统一用 **Build GKI Kernels** 的 `build_target`，没有单独的固定 KMI 入口了；`build_target` 一次只能选一个 KMI。
 - **Prepare GKI Build Matrix**、**Build KMI Matrix** 和 **Kernel Build Progress** 是被主工作流调用的内部流程，不需要直接运行，也不会出现在可手动运行的工作流列表里。
-- 只有 **Build GKI Kernels** 在发布仓库且未启用版本筛选时可能创建 Release；自定义工作流只产出 Artifacts。
+- 发布仓库的 **Build GKI Kernels** 支持发布全量、单 KMI 和版本筛选构建。**Build Custom Android Kernel** 的产物在 Artifacts 下载。
 
 ## 常见问题
 
@@ -285,7 +285,7 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 看 `uname -r` 里的 `androidXX`，不要看 Android 版本号。Android 14 的手机也可能用 6.1 内核。
 
 **为什么没有 Release？**  
-fork、版本筛选模式和自定义工作流都不会创建 Release；从本次运行的 **Artifacts** 下载。只有发布仓库在非筛选模式下才可能创建 Release。
+在 fork 或使用 **Build Custom Android Kernel** 时，从本次运行的 **Artifacts** 下载。发布仓库的 **Build GKI Kernels** 可通过 `release_type` 选择是否创建 Release。
 
 **能同时跑多个构建吗？**  
 `Build GKI Kernels` 同一分支的新运行会取消正在跑的上一次。等它结束，或换一个分支跑。
