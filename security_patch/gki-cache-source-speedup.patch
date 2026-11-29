@@ -1,0 +1,722 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index bbf1c60..2a3c6ec 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -18,6 +18,11 @@ permissions:
+ on:
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # ==================== 基础配置 ====================
+       android_version:
+         required: true
+@@ -102,6 +107,7 @@ jobs:
+     # ccache 配置用于加速重复编译
+     env:
+       BUILD_VARIANT: ${{ inputs.clean_build && 'Clean' || inputs.ksu_variant }}
++      CCACHE_KEY: ccache-v3-gki-${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}
+       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+       CCACHE_NOHASHDIR: "true"
+       CCACHE_HARDLINK: "true"
+@@ -166,6 +172,12 @@ jobs:
+           df -h "$GITHUB_WORKSPACE"
+           free -h
+ 
++          available_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')
++          if [ "$available_kib" -ge $((50 * 1024 * 1024)) ]; then
++            echo "剩余空间至少 50 GiB，跳过目录清理。"
++            exit 0
++          fi
++
+           cleanup_pids=()
+           for cleanup_dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift; do
+             if [ -d "$cleanup_dir" ]; then
+@@ -344,7 +356,8 @@ jobs:
+ 
+       # ==================== 初始化并同步内核源码 ====================
+       # 使用 repo 工具从 AOSP 获取 GKI 内核源码
+-      - name: 初始化并同步内核源码
++      - name: 解析并锁定源码版本
++        id: source-id
+         working-directory: ${{ env.KERNEL_ROOT }}
+         run: |
+           retry() {
+@@ -366,11 +379,6 @@ jobs:
+             done
+           }
+ 
+-          # 克隆 GCC 工具链 (用于 5.x 内核)
+-          if [ "${{ inputs.kernel_version }}" = "5.10" ] || [ "${{ inputs.kernel_version }}" = "5.15" ]; then
+-            git clone --depth 1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1.git gcc
+-          fi
+-
+           FORMATTED_BRANCH="${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.os_patch_level }}"
+           echo "初始化 repo，分支: common-${FORMATTED_BRANCH}"
+ 
+@@ -411,17 +419,73 @@ jobs:
+             fi
+           fi
+ 
+-          retry 3 30 "$REPO" --trace sync -c "-j$(nproc --all)" --no-tags --fail-fast
+-          if [ -n "${RELEASE_TAG:-}" ]; then
++          "$REPO" manifest -o "$RUNNER_TEMP/source-manifest.xml"
++          gcc_sha=""
++          if [ "${{ inputs.kernel_version }}" = "5.10" ] || [ "${{ inputs.kernel_version }}" = "5.15" ]; then
++            gcc_sha=$(retry 4 15 git ls-remote https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1.git HEAD | awk '{print $1}')
++            if [[ ! "$gcc_sha" =~ ^[a-fA-F0-9]{40}$ ]]; then
++              echo "::error::无法锁定额外 GCC 工具链提交"
++              exit 1
++            fi
++          fi
++          digest=$(python3 "$GITHUB_WORKSPACE/scripts/source_snapshot.py" "$RUNNER_TEMP/source-manifest.xml" "$RUNNER_TEMP/source-locked.xml" --extra-revision "$gcc_sha")
++          echo "gcc_sha=$gcc_sha" >> "$GITHUB_OUTPUT"
++          cp "$RUNNER_TEMP/source-locked.xml" "$DEFAULT_MANIFEST_PATH"
++          echo "digest=$digest" >> "$GITHUB_OUTPUT"
++          echo "release_tag=${RELEASE_TAG:-}" >> "$GITHUB_OUTPUT"
++          echo "REMOTE_BRANCH=$REMOTE_BRANCH" >> "$GITHUB_ENV"
++
++      # actions/cache 自动将整个目录压缩为快照，包含 Git 元数据与原配工具链。
++      - name: 恢复未打补丁的源码快照
++        id: source-cache
++        uses: actions/cache/restore@v5
++        with:
++          path: ${{ env.KERNEL_ROOT }}
++          key: source-v1-${{ runner.os }}-${{ steps.source-id.outputs.digest }}-${{ inputs.cache_epoch }}
++
++      - name: 首次同步已锁定的源码和工具链
++        if: steps.source-cache.outputs.cache-hit != 'true'
++        working-directory: ${{ env.KERNEL_ROOT }}
++        run: |
++          set -euo pipefail
++          # 克隆 GCC 工具链 (用于 5.x 内核)
++          if [ "${{ inputs.kernel_version }}" = "5.10" ] || [ "${{ inputs.kernel_version }}" = "5.15" ]; then
++            git init gcc
++            git -C gcc remote add origin https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1.git
++            git -C gcc fetch --depth 1 origin "${{ steps.source-id.outputs.gcc_sha }}"
++            git -C gcc checkout --detach FETCH_HEAD
++          fi
++
++          for sync_attempt in 1 2 3; do
++            if "$REPO" sync -c "-j$(nproc)" --no-tags --fail-fast; then
++              break
++            fi
++            if [ "$sync_attempt" -eq 3 ]; then
++              exit 1
++            fi
++            sleep $((sync_attempt * 30))
++          done
++
++      - name: 验证源码子版本
++        working-directory: ${{ env.KERNEL_ROOT }}
++        run: |
++          if [ -n "${{ steps.source-id.outputs.release_tag }}" ]; then
+             ACTUAL_SUBLEVEL=$(awk '/^SUBLEVEL = / {print $3; exit}' common/Makefile)
+             if [ "$ACTUAL_SUBLEVEL" != "${{ inputs.sub_level }}" ]; then
+-              echo "::error::${RELEASE_TAG} 的子版本号为 $ACTUAL_SUBLEVEL，预期为 ${{ inputs.sub_level }}" >&2
++              echo "::error::${{ steps.source-id.outputs.release_tag }} 的子版本号为 $ACTUAL_SUBLEVEL，预期为 ${{ inputs.sub_level }}" >&2
+               exit 1
+             fi
+           fi
+-          echo "REMOTE_BRANCH=$REMOTE_BRANCH" >> $GITHUB_ENV
+ 
+-      # 按实际构建入口选择缓存；运行编号允许同一提交持续保存新增缓存。
++      # 必须在功能补丁和 defconfig 修改之前保存。
++      - name: 保存未打补丁的源码快照
++        if: steps.source-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v5
++        with:
++          path: ${{ env.KERNEL_ROOT }}
++          key: ${{ steps.source-cache.outputs.cache-primary-key }}
++
++      # ccache 固定版本键；Bazel 继续滚动保存新增 action 结果。
+       - name: 选择编译缓存
+         id: build-cache
+         run: |
+@@ -438,10 +502,12 @@ jobs:
+         uses: actions/cache/restore@v5
+         with:
+           path: ${{ steps.build-cache.outputs.path }}
+-          key: build-v2-${{ runner.os }}-${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}-${{ inputs.os_patch_level }}-${{ steps.build-cache.outputs.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
++          key: ${{ steps.build-cache.outputs.backend == 'ccache' && format('{0}-{1}-{2}-{3}', env.CCACHE_KEY, inputs.os_patch_level, inputs.cache_epoch, steps.source-id.outputs.digest) || format('build-v3-{0}-{1}-{2}-{3}-{4}-bazel-{5}-{6}-{7}', runner.os, inputs.android_version, inputs.kernel_version, inputs.sub_level, inputs.os_patch_level, inputs.cache_epoch, github.run_id, github.run_attempt) }}
+           restore-keys: |
+-            build-v2-${{ runner.os }}-${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}-${{ inputs.os_patch_level }}-${{ steps.build-cache.outputs.backend }}-
+-            ${{ steps.build-cache.outputs.backend == 'ccache' && format('{0}-{1}-{2}-ccache-', inputs.android_version, inputs.kernel_version, inputs.sub_level) || 'legacy-bazel-cache-unavailable-' }}
++            ${{ steps.build-cache.outputs.backend == 'ccache' && format('{0}-{1}-{2}-', env.CCACHE_KEY, inputs.os_patch_level, inputs.cache_epoch) || 'unused-ccache-key-' }}
++            build-v3-${{ runner.os }}-${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}-${{ inputs.os_patch_level }}-${{ steps.build-cache.outputs.backend }}-${{ inputs.cache_epoch }}-
++            ${{ inputs.cache_epoch == 'v1' && format('build-v2-{0}-{1}-{2}-{3}-{4}-{5}-', runner.os, inputs.android_version, inputs.kernel_version, inputs.sub_level, inputs.os_patch_level, steps.build-cache.outputs.backend) || 'no-legacy-cache-' }}
++            ${{ inputs.cache_epoch == 'v1' && steps.build-cache.outputs.backend == 'ccache' && format('{0}-{1}-{2}-ccache-', inputs.android_version, inputs.kernel_version, inputs.sub_level) || 'legacy-bazel-cache-unavailable-' }}
+ 
+       - name: 配置 ccache 并重置本次统计
+         if: steps.build-cache.outputs.backend == 'ccache'
+@@ -455,6 +521,20 @@ jobs:
+           ccache --set-config=compression=true
+           ccache --zero-stats
+ 
++      - name: 恢复 ThinLTO 链接缓存
++        id: thinlto-cache
++        if: steps.build-cache.outputs.backend == 'ccache'
++        uses: actions/cache/restore@v5
++        with:
++          path: ~/.cache/gki-thinlto
++          key: thinlto-v1-${{ runner.os }}-${{ steps.source-id.outputs.digest }}-${{ inputs.cache_epoch }}
++
++      - name: 配置持久化 ThinLTO 缓存
++        if: steps.build-cache.outputs.backend == 'ccache'
++        run: |
++          mkdir -p "$HOME/.cache/gki-thinlto"
++          python3 "$GITHUB_WORKSPACE/scripts/configure_thinlto.py" "$KERNEL_ROOT/common/Makefile" "$HOME/.cache/gki-thinlto"
++
+       # ==================== 伪装 /proc/config.gz（自动检测） ====================
+       # 若仓库存在 config/stock_defconfig，则自动应用；不存在则跳过
+       - name: 应用 Stock Config 伪装
+@@ -1680,12 +1760,19 @@ jobs:
+           } >> "$GITHUB_STEP_SUMMARY"
+ 
+       - name: 保存编译缓存
+-        if: success()
++        if: success() && steps.restore-build-cache.outputs.cache-hit != 'true'
+         uses: actions/cache/save@v5
+         with:
+           path: ${{ steps.build-cache.outputs.path }}
+           key: ${{ steps.restore-build-cache.outputs.cache-primary-key }}
+ 
++      - name: 保存 ThinLTO 链接缓存
++        if: success() && steps.build-cache.outputs.backend == 'ccache' && steps.thinlto-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v5
++        with:
++          path: ~/.cache/gki-thinlto
++          key: ${{ steps.thinlto-cache.outputs.cache-primary-key }}
++
+       # ==================== 创建 AnyKernel3 压缩包 ====================
+       - name: 创建 AnyKernel3 压缩包
+         run: |
+diff --git a/.github/workflows/kernel-a12-5-10.yml b/.github/workflows/kernel-a12-5-10.yml
+index 638cb5f..b05c21d 100644
+--- a/.github/workflows/kernel-a12-5-10.yml
++++ b/.github/workflows/kernel-a12-5-10.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # KernelSU 变体固定为 BakaSU
+       kernelsu_branch:
+         description: "KSU 分支 (main/builtin/自定义commit hash，留空使用默认)"
+@@ -79,6 +84,11 @@ on:
+         default: false
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       clean_build:
+         required: false
+         type: boolean
+@@ -141,6 +151,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-a13-5-10.yml b/.github/workflows/kernel-a13-5-10.yml
+index 0c426a2..6cb1763 100644
+--- a/.github/workflows/kernel-a13-5-10.yml
++++ b/.github/workflows/kernel-a13-5-10.yml
+@@ -10,6 +10,11 @@ permissions:
+ on:
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       clean_build:
+         type: boolean
+         default: false
+@@ -64,6 +69,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-a13-5-15.yml b/.github/workflows/kernel-a13-5-15.yml
+index dda0c6d..ec89b8e 100644
+--- a/.github/workflows/kernel-a13-5-15.yml
++++ b/.github/workflows/kernel-a13-5-15.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # KernelSU 变体固定为 BakaSU
+       kernelsu_branch:
+         description: "KSU 分支 (main/builtin/自定义commit hash，留空使用默认)"
+@@ -84,6 +89,11 @@ on:
+         default: false
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       android_version:
+         required: false
+         type: string
+@@ -153,6 +163,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-a14-6-1.yml b/.github/workflows/kernel-a14-6-1.yml
+index 12fafc6..654b6a7 100644
+--- a/.github/workflows/kernel-a14-6-1.yml
++++ b/.github/workflows/kernel-a14-6-1.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # KernelSU 变体固定为 BakaSU
+       kernelsu_branch:
+         description: "KSU 分支 (main/builtin/自定义commit hash，留空使用默认)"
+@@ -83,6 +88,11 @@ on:
+         default: false
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       clean_build:
+         required: false
+         type: boolean
+@@ -148,6 +158,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-a15-6-6.yml b/.github/workflows/kernel-a15-6-6.yml
+index b847066..d16cc94 100644
+--- a/.github/workflows/kernel-a15-6-6.yml
++++ b/.github/workflows/kernel-a15-6-6.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # KernelSU 变体固定为 BakaSU
+       kernelsu_branch:
+         description: "KSU 分支 (main/builtin/自定义commit hash，留空使用默认)"
+@@ -83,6 +88,11 @@ on:
+         default: false
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       clean_build:
+         required: false
+         type: boolean
+@@ -148,6 +158,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-a16-6-12.yml b/.github/workflows/kernel-a16-6-12.yml
+index 5f706ab..90a3e15 100644
+--- a/.github/workflows/kernel-a16-6-12.yml
++++ b/.github/workflows/kernel-a16-6-12.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # KernelSU 变体固定为 BakaSU
+       kernelsu_branch:
+         description: "KSU 分支 (main/builtin/自定义commit hash，留空使用默认)"
+@@ -81,6 +86,11 @@ on:
+         default: false
+   workflow_call:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       clean_build:
+         required: false
+         type: boolean
+@@ -146,6 +156,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/.github/workflows/kernel-custom.yml b/.github/workflows/kernel-custom.yml
+index a52ee02..97fded6 100644
+--- a/.github/workflows/kernel-custom.yml
++++ b/.github/workflows/kernel-custom.yml
+@@ -11,6 +11,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # ==================== 内核版本配置 ====================
+       android_version:
+         description: "Android 版本"
+@@ -152,6 +157,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ inputs.android_version }}
+       kernel_version: ${{ inputs.kernel_version }}
+diff --git a/.github/workflows/main.yml b/.github/workflows/main.yml
+index c9760f3..8f58d01 100644
+--- a/.github/workflows/main.yml
++++ b/.github/workflows/main.yml
+@@ -25,6 +25,11 @@ permissions:
+ on:
+   workflow_dispatch:
+     inputs:
++      cache_epoch:
++        description: "缓存版本；需要刷新源码/编译缓存时改为新值，如 v2"
++        required: false
++        type: string
++        default: "v1"
+       # ==================== 发布配置 ====================
+       release_type:
+         description: "发布类型"
+@@ -228,6 +233,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+@@ -255,6 +261,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a12-5-10.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -275,6 +282,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a13-5-10.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -295,6 +303,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a13-5-15.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -315,6 +324,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a13-5-15.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       android_version: android14
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+@@ -336,6 +346,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a14-6-1.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -356,6 +367,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a15-6-6.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -376,6 +388,7 @@ jobs:
+     uses: ./.github/workflows/kernel-a16-6-12.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       kernelsu_branch: ${{ needs.resolve-ksu-ref.outputs.sha || 'main' }}
+       version: ${{ inputs.version }}
+@@ -408,6 +421,7 @@ jobs:
+     uses: ./.github/workflows/build.yml
+     secrets: inherit
+     with:
++      cache_epoch: ${{ inputs.cache_epoch || 'v1' }}
+       clean_build: ${{ inputs.clean_build }}
+       android_version: ${{ matrix.android_version }}
+       kernel_version: ${{ matrix.kernel_version }}
+diff --git a/scripts/configure_thinlto.py b/scripts/configure_thinlto.py
+new file mode 100644
+index 0000000..d27b4ba
+--- /dev/null
++++ b/scripts/configure_thinlto.py
+@@ -0,0 +1,36 @@
++"""Configure persistent ThinLTO storage without changing the selected LTO mode."""
++import argparse
++from pathlib import Path
++import re
++
++def configure(text, directory):
++    if any(c.isspace() for c in directory):
++        raise ValueError('ThinLTO cache path must not contain whitespace')
++    flag = '--thinlto-cache-dir=' + directory
++    if flag in text:
++        return text
++    existing = r'--thinlto-cache-dir=(?:\$\(extmod-prefix\))?\.thinlto-cache'
++    if re.search(existing, text):
++        return re.sub(existing, lambda match: flag, text)
++    if '--thinlto-cache-dir=' in text:
++        return text
++    anchor = 'ifdef CONFIG_LTO_CLANG_THIN\n'
++    if anchor in text:
++        return text.replace(anchor, anchor + 'KBUILD_LDFLAGS += ' + flag + '\n', 1)
++    return text
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('makefile', type=Path)
++    parser.add_argument('directory')
++    args = parser.parse_args()
++    text = args.makefile.read_text()
++    updated = configure(text, args.directory)
++    if updated != text:
++        args.makefile.write_text(updated)
++        print('ThinLTO 链接缓存已接入持久化目录。')
++    else:
++        print('ThinLTO 参数已配置或源码入口未识别，保留现有链接行为。')
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/source_snapshot.py b/scripts/source_snapshot.py
+new file mode 100644
+index 0000000..8e069f4
+--- /dev/null
++++ b/scripts/source_snapshot.py
+@@ -0,0 +1,77 @@
++"""Pin every project before caching a pristine repo source/toolchain archive."""
++from __future__ import annotations
++import argparse
++from concurrent.futures import ThreadPoolExecutor
++import hashlib
++from pathlib import Path
++import re
++import subprocess
++import time
++from urllib.parse import urljoin
++import xml.etree.ElementTree as ET
++
++# Repo resolves relative fetch paths against the manifest repository URL as a file.
++MANIFEST_URL = 'https://android.googlesource.com/kernel/manifest'
++SHA = re.compile(r'^[0-9a-fA-F]{40}$')
++
++def resolve_revision(url, revision):
++    refs = [revision] if revision.startswith('refs/') else ['refs/heads/' + revision, 'refs/tags/' + revision]
++    patterns = refs + [ref + '^{}' for ref in refs if ref.startswith('refs/tags/')]
++    for attempt in range(3):
++        result = subprocess.run(['git', 'ls-remote', url, *patterns], text=True, capture_output=True, timeout=90)
++        if result.returncode == 0:
++            values = dict((ref, commit) for commit, ref in (line.split() for line in result.stdout.splitlines()))
++            for ref in refs:
++                commit = values.get(ref + '^{}') or values.get(ref)
++                if commit and SHA.fullmatch(commit):
++                    return commit.lower()
++        if attempt < 2:
++            time.sleep(2 * (attempt + 1))
++    raise ValueError(f'Cannot resolve {url} {revision}')
++
++def lock_manifest(text, resolve=resolve_revision, extra_revision=""):
++    root = ET.fromstring(text)
++    if root.find('include') is not None:
++        raise ValueError('Use the expanded output of repo manifest, not an include manifest')
++    default = root.find('default')
++    defaults = default.attrib if default is not None else {}
++    remotes = {r.get('name'): r for r in root.findall('remote')}
++    projects = root.findall('project')
++    if not projects:
++        raise ValueError('Manifest has no projects')
++    def pin(project):
++        remote = remotes.get(project.get('remote', defaults.get('remote')))
++        if remote is None or not remote.get('fetch'):
++            raise ValueError('Project has no fetch remote')
++        revision = project.get('revision') or remote.get('revision') or defaults.get('revision')
++        if not revision:
++            raise ValueError('Project has no revision')
++        if SHA.fullmatch(revision):
++            return revision.lower()
++        base = urljoin(MANIFEST_URL, remote.get('fetch').rstrip('/') + '/')
++        url = urljoin(base, project.get('name'))
++        commit = resolve(url, revision)
++        if not SHA.fullmatch(commit):
++            raise ValueError('Resolver did not return a commit SHA')
++        return commit.lower()
++    with ThreadPoolExecutor(max_workers=8) as pool:
++        commits = list(pool.map(pin, projects))
++    for project, commit in zip(projects, commits):
++        project.set('revision', commit)
++    locked = ET.tostring(root, encoding='unicode')
++    if extra_revision and not SHA.fullmatch(extra_revision):
++        raise ValueError('Extra toolchain revision must be a commit SHA')
++    return locked, hashlib.sha256((locked + extra_revision.lower()).encode()).hexdigest()
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('manifest', type=Path)
++    parser.add_argument('locked', type=Path)
++    parser.add_argument('--extra-revision', default='', help='Additional GCC toolchain commit')
++    args = parser.parse_args()
++    locked, digest = lock_manifest(args.manifest.read_text(), extra_revision=args.extra_revision)
++    args.locked.write_text(locked)
++    print(digest)
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/test_source_snapshot.py b/tests/test_source_snapshot.py
+new file mode 100644
+index 0000000..0c7492d
+--- /dev/null
++++ b/tests/test_source_snapshot.py
+@@ -0,0 +1,46 @@
++"""Checks that source archives track every manifest project, including toolchains."""
++import sys
++import unittest
++from pathlib import Path
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
++import source_snapshot
++
++MANIFEST = '''<manifest><remote name="aosp" fetch="https://android.googlesource.com/"/><default remote="aosp" revision="main"/><project name="kernel/common" path="common" revision="lts"/><project name="kernel/build" path="build"/></manifest>'''
++
++class SnapshotTests(unittest.TestCase):
++    def test_all_projects_are_pinned_and_identity_is_stable(self):
++        calls = []
++        def resolve(url, ref):
++            calls.append((url, ref))
++            return ('a' if ref == 'lts' else 'b') * 40
++        locked, digest = source_snapshot.lock_manifest(MANIFEST, resolve)
++        self.assertIn('revision="' + 'a'*40 + '"', locked)
++        self.assertIn('revision="' + 'b'*40 + '"', locked)
++        self.assertEqual(digest, source_snapshot.lock_manifest(MANIFEST, resolve)[1])
++        self.assertIn(('https://android.googlesource.com/kernel/build', 'main'), calls)
++
++    def test_toolchain_change_invalidates_snapshot(self):
++        first = source_snapshot.lock_manifest(MANIFEST, lambda u,r: 'a'*40)[1]
++        second = source_snapshot.lock_manifest(MANIFEST, lambda u,r: ('b' if u.endswith('build') else 'a')*40)[1]
++        self.assertNotEqual(first, second)
++
++    def test_pinned_revision_does_not_need_network(self):
++        text = MANIFEST.replace('revision="lts"', 'revision="'+'c'*40+'"')
++        calls=[]
++        source_snapshot.lock_manifest(text, lambda u,r: calls.append(r) or 'a'*40)
++        self.assertEqual(calls, ['main'])
++
++    def test_missing_remote_is_rejected(self):
++        with self.assertRaises(ValueError):
++            source_snapshot.lock_manifest('<manifest><project name="common"/></manifest>',lambda u,r:'a'*40)
++
++    def test_relative_remote_matches_repo_url(self):
++        text=MANIFEST.replace('https://android.googlesource.com/','..')
++        calls=[]
++        source_snapshot.lock_manifest(text,lambda u,r:calls.append(u) or 'a'*40)
++        self.assertIn('https://android.googlesource.com/kernel/common', calls)
++
++    def test_extra_gcc_revision_invalidates_snapshot(self):
++        first = source_snapshot.lock_manifest(MANIFEST, lambda u,r: 'a'*40, extra_revision='b'*40)[1]
++        second = source_snapshot.lock_manifest(MANIFEST, lambda u,r: 'a'*40, extra_revision='c'*40)[1]
++        self.assertNotEqual(first, second)
+diff --git a/tests/test_thinlto.py b/tests/test_thinlto.py
+new file mode 100644
+index 0000000..718dac6
+--- /dev/null
++++ b/tests/test_thinlto.py
+@@ -0,0 +1,27 @@
++import sys
++import unittest
++from pathlib import Path
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
++import configure_thinlto
++
++class ThinLTOTests(unittest.TestCase):
++    def test_redirect_existing_cache(self):
++        source='ifdef CONFIG_LTO_CLANG_THIN\nKBUILD_LDFLAGS += --thinlto-cache-dir=$(extmod-prefix).thinlto-cache\nendif\n'
++        result=configure_thinlto.configure(source,'/cache/lto')
++        self.assertIn('--thinlto-cache-dir=/cache/lto',result)
++        self.assertNotIn('$(extmod-prefix).thinlto-cache',result)
++
++    def test_add_cache_only_in_thin_lto_condition(self):
++        source='ifdef CONFIG_LTO_CLANG\nifdef CONFIG_LTO_CLANG_THIN\nCC_FLAGS_LTO := -flto=thin\nendif\nendif\n'
++        result=configure_thinlto.configure(source,'/cache/lto')
++        self.assertIn('ifdef CONFIG_LTO_CLANG_THIN\nKBUILD_LDFLAGS += --thinlto-cache-dir=/cache/lto\n',result)
++        self.assertIn('CC_FLAGS_LTO := -flto=thin',result)
++
++    def test_unrecognized_source_is_unchanged(self):
++        self.assertEqual(configure_thinlto.configure('KBUILD_LDFLAGS :=\n','/cache/lto'),'KBUILD_LDFLAGS :=\n')
++
++    def test_configure_twice_is_idempotent(self):
++        source='ifdef CONFIG_LTO_CLANG_THIN\nendif\n'
++        once=configure_thinlto.configure(source,'/cache/lto')
++        self.assertIn('--thinlto-cache-dir=',once)
++        self.assertEqual(once,configure_thinlto.configure(once,'/cache/lto'))
