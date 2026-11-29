@@ -68,7 +68,7 @@ Examples:
 | Not changing `build_time` | The form is prefilled with `Sun Dec 01 08:10:00 UTC 2024`; leaving it unchanged writes that fixed timestamp into the kernel. | Clear the field, or enter `N` to use the current UTC time at run time. |
 | Not clearing `revision` in a custom build | The form defaults to `r11`. If the JSON entry has no revision, the build looks for a tag that does not exist and usually fails. | Clear `revision` when the JSON entry has none; otherwise enter the exact value. |
 | Checking `clean_build` | The build skips BakaSU and SUSFS, so the result has no root. It is not "cleaner" or "more stable"; it simply has no root. | Leave it unchecked if you want root. |
-| Starting another run on the same branch | A new `Build GKI Kernels` run cancels the run that is still in progress. | Wait for the current run to finish, or use another branch. |
+| Starting another run on the same branch and filter | A new `Build GKI Kernels` run cancels the run for the same branch and version filter. | Wait for the current run to finish, or use another filter/branch. |
 
 ## Three ways to build: pick one
 
@@ -104,7 +104,7 @@ Use this if you know your full kernel version, for example `uname -r` shows `6.6
 
 > **Why can `build_target` be ignored?** Once `build_kernel_version` is checked, the main workflow takes the version-filter path and does not use `build_target`. Leaving it at `all` will not trigger a full build.
 
-If the error lists available versions, the `data/` files do not contain that sublevel yet. Build the whole series with `6.6.X`, or wait for the weekly data sync. If it says the version belongs to another KMI (for example `android14`), switch `kernel_android_version` to that KMI or set it to `auto` so the workflow resolves it.
+If the error lists available versions, the `data/` files do not contain that sublevel yet. Build the whole series with `6.6.X`, or run Update GKI Version Data manually to sync the data. If it says the version belongs to another KMI (for example `android14`), switch `kernel_android_version` to that KMI or set it to `auto` so the workflow resolves it.
 
 If the same sublevel appears more than once in the JSON (common on 5.10 / 5.15), the filter uses the **first** record. To select a later patch month or a specific revision, use Option C.
 
@@ -213,8 +213,10 @@ If the phone does not boot, restore the boot image you backed up and do not keep
 | `build_kernel_version` | `false` | Check it to filter by full kernel version and build only one version; `build_target` is then ignored. |
 | `kernel_version_filter` | Empty | A full version such as `6.6.92`, or `6.6.X` for the whole series (`X` is case-insensitive). Enter the bare version only: no `v`, no `-android15`, no suffix. It cannot be empty. |
 | `kernel_android_version` | `auto` | For 6.x use `auto`. For 5.10 / 5.15, `auto` resolves the KMI that contains the requested version and reports ambiguous or missing versions; you can also pick one manually (5.10: `android12` / `android13`; 5.15: `android13` / `android14`). |
-| `release_type` | `Actions` | Keep `Actions` in a fork. `Pre-Release` / `Release` only publish from the release repository and only when version filtering is off; a fork does not create a Release. |
+| `release_type` | `Release` | The main workflow publishes a regular Release by default in the release repository. Select `Actions` for artifacts only. BakaSU builds use `BakaSU-<version-code>-<scope>`, such as `gki-all`, `android12-5.10`, or `android12-5.10.198`. Release assets also include the version code. |
 | `change_log` | Empty | Used only in release notification text; it does not affect the build. |
+
+The workflow publishes artifacts from successful builds if at least one kernel produces an AnyKernel3 package. It skips publication if every build fails.
 
 ### Common inputs (all workflows)
 
@@ -232,10 +234,10 @@ If the phone does not boot, restore the boot image you backed up and do not keep
 |---|---|---|---|
 | `cancel_susfs` | `false` | Checking it **disables** SUSFS | Leave it unchecked to keep SUSFS. Clean builds, `disable_bakasu`, and 6.18 skip SUSFS. |
 | `use_zram` | `false` | Enhanced ZRAM / LZ4KD algorithms | Enable only if you want the ZRAM enhancements. When building 6.12 via `build_target` it is forced off; 6.18 skips it. |
-| `use_bbg` | `false` | BBG anti-brick patch | Enable only if needed; not every device requires it. |
+| `use_bbg` | `true` | BBG anti-brick patch | Clear the checkbox if your device does not need it. |
 | `use_rekernel` | `false` | Experimental Re-Kernel drivers | Usually unnecessary; 6.18 skips it. |
 | `cve_2026_43499_patch` | `true` | Applies the CVE-2026-43499 fix series | Recommended to keep on; 6.18 skips it. |
-| `droidspaces` | `off` | Droidspaces container support | Leave `off` unless you use containers. For 5.10–6.6 choose `678` / `123` / `345`; different devices may need different slots. For 6.12 / 6.18 any non-`off` value enables it. |
+| `droidspaces` | `678` | Droidspaces container support | Select `off` if you do not need containers. For 5.10–6.6 choose the slot for your device from `678` / `123` / `345`. For 6.12 / 6.18 any non-`off` value enables it. |
 | `droidspaces_ntsync` | `false` | Adds NTSync to Droidspaces | Requires Droidspaces to be enabled. Supported: Android 12/5.10, 13/5.15, 14/6.1, 15/6.6, 16/6.12. Android 14/5.15 fails; Android 13/5.10 and 17/6.18 skip it. |
 | `build_bypass` | `false` | Builds an extra Image with relaxed kernel module version checks | Significantly increases build time. It is for diagnosing module compatibility, **not for hiding root**. |
 | `use_nomount` | `false` | NoMount mount support | Also requires the separate [NoMount module](https://github.com/maxsteeel/nomount). Clean builds skip it. |
@@ -252,14 +254,15 @@ If the phone does not boot, restore the boot image you backed up and do not keep
 | Workflow | Manual run? | What it does |
 |---|---|---|
 | **Build GKI Kernels** | Yes | Recommended entry point. Build one version with the version filter, or pick one KMI with `build_target` and build its full matrix. |
+| **Build Latest Kernels** | Yes (also runs weekly) | Detects the newest kernel branch/tag for each KMI and triggers builds. Scheduled runs use the versions stored under `data/` to keep caches valid; manual runs detect upstream latest by default (or can reuse stored versions). |
 | **Build Custom Android Kernel** | Yes | One exact combination from the form (patch month / revision). |
-| **Update GKI Version Data** | Yes (also runs weekly) | Syncs the GKI version data under `data/`; it does not build kernels. |
+| **Update GKI Version Data** | Yes (manual only) | Syncs the GKI version data under `data/`; it does not build kernels. |
 
 Notes:
 
 - Full-KMI builds now go through **Build GKI Kernels** and `build_target`; there are no separate fixed-KMI entries. `build_target` accepts one KMI per run.
 - **Prepare GKI Build Matrix**, **Build KMI Matrix**, and **Kernel Build Progress** are internal workflows called by the main workflow. They do not need to be run directly and do not appear in the manual workflow list.
-- Only **Build GKI Kernels** can create a Release, and only in the release repository with the version filter off. The custom workflow only produces Artifacts.
+- **Build GKI Kernels** can publish all kernels, a single KMI, or version-filtered builds in the release repository. Download **Build Custom Android Kernel** outputs from Artifacts.
 
 ## Troubleshooting
 
@@ -270,7 +273,7 @@ Make sure Actions is enabled in your fork and the default branch contains the fi
 You probably used `build_target` mode, which builds every patch version for that KMI. Use the version filter in Option A instead.
 
 **The version filter says the kernel version was not found.**  
-That sublevel is not in `data/` yet. Use `6.6.X` for the whole series, or wait for the weekly data sync.
+That sublevel is not in `data/` yet. Use `6.6.X` for the whole series, or run Update GKI Version Data manually to sync the data.
 
 **A build failed.**  
 Open the failed job and expand the red step to read the log. For a custom build, check `revision` against the JSON first. If NTSync is enabled, make sure you did not select Android 14 / 5.15. Other matrix jobs will keep running.
@@ -285,10 +288,10 @@ Extract the outer ZIP downloaded from GitHub first; the `...-AnyKernel3.zip` ins
 Look at the `androidXX` part of `uname -r`, not the Android version. An Android 14 phone may also use a 6.1 kernel.
 
 **Why is there no Release?**  
-Forks, version-filtered builds, and custom builds do not create a Release. Download from **Artifacts** for that run. Only the release repository in non-filtered mode may create one.
+For forks and **Build Custom Android Kernel**, download from **Artifacts** on the run page. In the release repository, **Build GKI Kernels** uses `release_type` to determine whether to create a Release.
 
 **Can I run several builds at once?**  
-A new `Build GKI Kernels` run on the same branch cancels the one already running. Wait for it to finish, or use another branch.
+A new `Build GKI Kernels` run with the same branch and version filter cancels the one already running; different filters can run in parallel.
 
 **Does this support SukiSU?**  
 No. This repository builds BakaSU only and does not expose a SukiSU option.
@@ -301,7 +304,9 @@ To use it, obtain `/proc/config.gz` from the device's current stock kernel, deco
 
 ## Maintainers: update GKI version data
 
-[Update GKI Version Data](.github/workflows/update-gki-data.yml) runs every Monday at 08:00 UTC and can also be triggered manually. It runs the sync tests, updates the JSON files under `data/android*/`, validates all build matrices, and commits the data changes.
+[Update GKI Version Data](.github/workflows/update-gki-data.yml) no longer runs on a schedule and is manual only. It runs the sync tests, updates the JSON files under `data/android*/`, validates all build matrices, and commits the data changes.
+
+[Build Latest Kernels](.github/workflows/build-latest.yml) runs every Tuesday at 21:00 UTC (Wednesday 05:00 Beijing time) and can also be triggered manually. It detects the newest kernel branch and tag for each KMI and triggers `Build GKI Kernels` for the newest monthly version and LTS. Scheduled (non-manual) runs use the versions stored under `data/` so source archives and ccache snapshots stay valid; manual runs detect upstream latest by default, or can reuse stored versions via `use_repo_versions`.
 
 Normal builds do not need to run it. If the version filter keeps reporting a missing version, check whether the data has been synced.
 
