@@ -213,7 +213,7 @@ If the phone does not boot, restore the boot image you backed up and do not keep
 | `build_kernel_version` | `false` | Check it to filter by full kernel version and build only one version; `build_target` is then ignored. |
 | `kernel_version_filter` | Empty | A full version such as `6.6.92`, or `6.6.X` for the whole series (`X` is case-insensitive). Enter the bare version only: no `v`, no `-android15`, no suffix. It cannot be empty. |
 | `kernel_android_version` | `auto` | Use `auto` for 6.x. For 5.10 choose `android12` / `android13`; for 5.15 choose `android13` / `android14`. |
-| `release_type` | `Actions` | Keep `Actions` in a fork. `Pre-Release` / `Release` only publish from the release repository and only when version filtering is off; a fork does not create a Release. |
+| `release_type` | `Release` | KMI matrix builds in the release repository publish a regular Release by default. Select `Actions` for artifacts only. Builds with BakaSU use the release tag format `<SUSFS-version>-rN-BakaSU-<version>-<short-sha>`. |
 | `change_log` | Empty | Used only in release notification text; it does not affect the build. |
 
 ### Common inputs (all workflows)

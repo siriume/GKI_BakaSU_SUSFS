@@ -213,7 +213,7 @@ GitHub 的 **Artifacts 下载下来是一个 ZIP**；只解压这一层，里面
 | `build_kernel_version` | `false` | 勾选后按完整内核版本筛选，只编一个版本；此时 `build_target` 失效。 |
 | `kernel_version_filter` | 空 | 填完整版本，如 `6.6.92`；或 `6.6.X` 编该系列（`X` 大小写都行）。只填纯版本号，不要带 `v`、`-android15` 或后缀。不能留空。 |
 | `kernel_android_version` | `auto` | 6.x 用 `auto`；5.10 必须选 `android12` / `android13`；5.15 必须选 `android13` / `android14`。 |
-| `release_type` | `Actions` | fork 里保持 `Actions`。`Pre-Release` / `Release` 只在发布仓库且未启用版本筛选时创建，fork 不会创建 Release。 |
+| `release_type` | `Release` | 发布仓库在 KMI 矩阵模式下默认发布正式 Release，选 `Actions` 可只保留构建产物。集成 BakaSU 时，发布标签为 `<SUSFS版本>-rN-BakaSU-<版本>-<短提交>`。 |
 | `change_log` | 空 | 只在创建发布时用于通知文本，不影响构建。 |
 
 ### 通用参数（各工作流都有）

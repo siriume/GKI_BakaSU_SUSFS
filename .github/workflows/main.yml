@@ -33,7 +33,7 @@ on:
           - Actions
           - Pre-Release
           - Release
-        default: Actions
+        default: Release
 
       # ==================== KernelSU 配置 ====================
       # KernelSU 变体固定为 BakaSU
@@ -542,9 +542,9 @@ jobs:
 
   # ==================== 创建发布 ====================
   # 当 release_type 不是 Actions 时，创建 GitHub Release
-  # 仅限原仓库运行，fork 仓库跳过此步骤
+  # 正式发布只允许在项目仓库运行。
   release:
-    if: ${{ always() && !cancelled() && needs.resolve-ksu-ref.result == 'success' && !inputs.build_kernel_version && inputs.release_type != 'Actions' && github.repository == 'siriume/GKI_ReSukiSU_SUSFS' }}
+    if: ${{ always() && !cancelled() && needs.resolve-ksu-ref.result == 'success' && !inputs.build_kernel_version && inputs.release_type != 'Actions' && (github.repository == 'siriume/GKI_BakaSU_SUSFS' || github.repository == 'siriume/GKI_ReSukiSU_SUSFS') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -679,6 +679,16 @@ jobs:
 
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
           echo "KSU_URL=$KSU_URL" >> "$GITHUB_ENV"
+
+      - name: 检出本次构建使用的 BakaSU 提交
+        if: inputs.clean_build != true && inputs.disable_bakasu != true
+        uses: actions/checkout@v6
+        with:
+          repository: Baka-SU/BakaSU
+          ref: ${{ needs.resolve-ksu-ref.outputs.sha }}
+          fetch-depth: 0
+          path: .release-bakasu
+          persist-credentials: false
 
       - name: 获取 SUSFS 提交信息
         if: inputs.clean_build != true && inputs.disable_bakasu != true
@@ -860,7 +870,7 @@ jobs:
             SUS_VERSION="clean"
           elif [ "${{ inputs.disable_bakasu }}" = "true" ]; then
             SUS_VERSION="no-bakasu"
-          elif [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
+          elif [ "${{ inputs.cancel_susfs }}" = "true" ] || [ "${{ inputs.build_target }}" = "android17-6.18" ]; then
             SUS_VERSION="no-susfs"
           else
             SUSFS_INFO_URL="https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android14-6.1/ksu_module_susfs/module.prop?ref_type=heads"
@@ -869,6 +879,12 @@ jobs:
           if [ -z "$SUS_VERSION" ]; then
             echo "警告: 未获取到 SUSFS 版本，使用默认版本号"
             SUS_VERSION="1.0.0"
+          fi
+
+          BAKASU_SUFFIX=""
+          if [[ -n "${KSU_REF:-}" ]]; then
+            BAKASU_VERSION=$(git -C .release-bakasu describe --tags --abbrev=0 2>/dev/null || true)
+            BAKASU_SUFFIX="-BakaSU-${BAKASU_VERSION:+${BAKASU_VERSION}-}${KSU_REF:0:8}"
           fi
 
           MAX_REV=0
@@ -882,6 +898,7 @@ jobs:
             case "$TAG" in
               "$SUS_VERSION"-r*)
                 REVISION="${TAG#"$SUS_VERSION-r"}"
+                REVISION="${REVISION%%-BakaSU-*}"
                 if [[ "$REVISION" =~ ^[0-9]+$ ]] && (( REVISION > MAX_REV )); then
                   MAX_REV=$REVISION
                 fi
@@ -889,7 +906,8 @@ jobs:
             esac
           done <<< "$EXISTING_TAGS"
 
-          NEW_TAG="${SUS_VERSION}-r$((MAX_REV + 1))"
+          NEW_TAG="${SUS_VERSION}-r$((MAX_REV + 1))${BAKASU_SUFFIX}"
+          git check-ref-format "refs/tags/$NEW_TAG"
           echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
 
           echo "生成标签: $NEW_TAG"
@@ -948,6 +966,9 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$BOT_TOKEN" || -z "$CHAT_ID" ]]; then
+            exit 0
+          fi
 
           INPUT_COMMIT="${KSU_REF:-}"
           INPUT_COMMIT="${INPUT_COMMIT:0:7}"
@@ -974,7 +995,7 @@ jobs:
           <pre>${INPUT_CHANGE_LOG}
           </pre>
           
-          Download: <a href="https://github.com/siriume/GKI_ReSukiSU_SUSFS/releases/tag/${NEW_TAG}">Click Here</a>
+          Download: <a href="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${NEW_TAG}">Click Here</a>
 
           Workflow commit: <code>${WORKFLOW_COMMIT}</code>
           EOF
@@ -992,6 +1013,9 @@ jobs:
           message_thread_id: ${{secrets.MESSAGE_THREAD_ID}}
         run: |
           set -euo pipefail
+          if [[ -z "$BOT_TOKEN" || -z "$CHAT_ID_2" ]]; then
+            exit 0
+          fi
 
           INPUT_COMMIT="${KSU_REF:-}"
           INPUT_COMMIT="${INPUT_COMMIT:0:7}"
@@ -1018,7 +1042,7 @@ jobs:
           <pre>${INPUT_CHANGE_LOG}
           </pre>
           
-          Download: <a href="https://github.com/siriume/GKI_ReSukiSU_SUSFS/releases/tag/${NEW_TAG}">Click Here</a>
+          Download: <a href="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${NEW_TAG}">Click Here</a>
 
           Workflow commit: <code>${WORKFLOW_COMMIT}</code>
           EOF
